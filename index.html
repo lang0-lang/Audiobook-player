@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Audiobooks">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Audiobooks</title>
+<style>
+:root{color-scheme:light dark;--bg:#e5e7e9;--card:#fff;--ink:#17221f;--mute:#66736f;--line:#dbe2df;--acc:#1d6150;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1715;--card:#17211e;--ink:#e7eeeb;--mute:#93a39e;--line:#293632;--acc:#7cc9b2;--on:#0f1715}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+main{max-width:640px;margin:auto;padding:20px;display:grid;grid-template-columns:minmax(0,1fr);gap:28px}
+h1,h2{font-family:ui-serif,"New York",Georgia,serif;font-weight:600;margin:0;overflow-wrap:anywhere}
+h1{font-size:30px;margin-bottom:14px}h2{font-size:22px;text-align:center;min-height:62px}
+button,input,select,.btn{font:inherit;color:inherit;border:1px solid var(--line);background:var(--card);border-radius:10px;min-height:44px;padding:8px 14px}
+button,.btn{cursor:pointer}
+.primary{background:var(--acc);color:var(--on);border-color:var(--acc)}
+.row{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+form{display:flex;gap:8px;margin:8px 0}form input{flex:1;min-width:0}
+ul{list-style:none;padding:0;margin:0}
+#list{max-height:45vh;max-height:45dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;border-top:1px solid var(--line)}
+li{display:flex;gap:6px;border-bottom:1px solid var(--line);padding:6px 0;align-items:center}
+li .name{flex:1;min-width:0;text-align:left;border:0;background:none;padding:6px 0;overflow-wrap:anywhere}
+li.on .name{color:var(--acc);font-weight:600}
+li small{display:block;color:var(--mute);font-weight:400}
+#player{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:22px}
+input[type=range]{width:100%;accent-color:var(--acc);border:0;background:none;padding:0}
+.times{display:flex;justify-content:space-between;color:var(--mute);font-variant-numeric:tabular-nums;font-size:14px}
+#play{width:88px;height:88px;border-radius:50%;font-size:18px;font-weight:600}
+.row+.row{margin-top:14px}
+#yt iframe{width:100%;aspect-ratio:16/9;min-height:200px;border:0;border-radius:10px}
+#player.yt #seek,#player.yt .times,#player.yt .row,#player.yt #marks{display:none}
+#msg{color:var(--mute);min-height:22px;text-align:center}
+/* Compact player */
+#player{padding:12px 14px}
+h2{min-height:0;font-size:19px;margin-bottom:8px}
+#msg{min-height:0;margin:0}
+#msg:not(:empty){margin-top:8px}
+.row+.row{margin-top:8px}
+#play{width:64px;height:64px;font-size:16px}
+#yt iframe{display:block}
+#marks:not(:empty){max-height:120px;overflow-y:auto;margin-top:8px}
+main{gap:16px;padding-top:12px}
+#prev,#next{flex:0 0 130px}
+</style>
+</head>
+<body>
+<main>
+<section id="player">
+  <h2 id="title">Choose a book</h2>
+  <div id="yt"></div>
+  <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
+  <div class="times"><span id="cur">0:00</span><span id="left">0:00</span></div>
+  <div class="row">
+    <button id="prev">Previous</button><button id="next">Next</button>
+  </div>
+  <div class="row">
+    <button id="back">−15 s</button><button id="play" class="primary">Play</button><button id="fwd">+15 s</button>
+  </div>
+  <div class="row">
+    <select id="rate" aria-label="Speed"></select>
+    <select id="sleep" aria-label="Sleep timer"><option value="0">Sleep off</option><option value="15">15 min</option><option value="30">30 min</option><option value="45">45 min</option><option value="60">60 min</option><option value="end">End of file</option></select>
+    <button id="mark">Bookmark</button>
+  </div>
+  <p id="msg" role="status"></p>
+  <ul id="marks"></ul>
+</section>
+<section>
+  <label class="btn primary" style="display:inline-block">Add files<input id="files" type="file" multiple hidden></label>
+  <form id="link"><input id="url" type="url" placeholder="Audio, ZIP or YouTube link" required aria-label="Audio link"><button>Add link</button></form>
+  <ul id="list"></ul>
+</section>
+</main>
+<audio id="a" preload="metadata"></audio>
+<script>
+const $=id=>document.getElementById(id), a=$('a'), FILES='ab-files';
+let books=[], cur=null, ready=false, blobUrl=null, sleepAt=0, saved=0, token=0;
+try{books=JSON.parse(localStorage.getItem('books'))||[]}catch(e){}
+
+const say=t=>$('msg').textContent=t;
+const save=()=>{try{localStorage.setItem('books',JSON.stringify(books.filter(x=>x.local||x.url||x.yt).map(({temp,...x})=>x)))}catch(e){say('Storage is full. Changes were not saved.')}};
+const key=b=>new URL('./f/'+b.id,location.href).href;
+const fmt=s=>{s=Math.max(0,Math.floor(s||0));const h=s/3600|0,m=s/60%60|0;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s%60).padStart(2,'0')};
+const el=(tag,text,fn,cls)=>{const e=document.createElement(tag);e.textContent=text;if(fn)e.onclick=fn;if(cls)e.className=cls;return e};
+const newBook=(name,extra)=>({id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),name,pos:0,dur:0,marks:[],...extra});
+
+const TYPES={mp3:'audio/mpeg',m4a:'audio/mp4',m4b:'audio/mp4',mp4:'audio/mp4',aac:'audio/aac',wav:'audio/wav',flac:'audio/flac',ogg:'audio/ogg',opus:'audio/ogg',aif:'audio/aiff',aiff:'audio/aiff',caf:'audio/x-caf'};
+const ext=n=>n.split('.').pop().toLowerCase();
+const root=()=>navigator.storage.getDirectory();
+
+// Saves the whole file: as a real file where Safari allows it, otherwise in Cache Storage
+async function store(b,blob){
+  try{
+    const dir=await root(), name=b.id+'.audio', w=await (await dir.getFileHandle(name,{create:true})).createWritable();
+    await w.write(blob);await w.close();b.file=name;
+  }catch(e){
+    try{await (await root()).removeEntry(b.id+'.audio')}catch(x){}
+    await (await caches.open(FILES)).put(key(b),new Response(blob,{headers:{'Content-Type':b.type||blob.type}}));
+  }
+}
+async function read(b){
+  let f;
+  if(b.file)f=await (await (await root()).getFileHandle(b.file)).getFile();
+  else{const r=!b.parts&&await (await caches.open(FILES)).match(key(b));if(!r)throw 0;f=await r.blob()}
+  return f.slice(0,f.size,b.type||f.type);
+}
+async function drop(b){
+  if(b.file)try{await (await root()).removeEntry(b.file)}catch(e){}
+  const c=await caches.open(FILES);await c.delete(key(b));
+  for(let n=0;n<(b.parts||0);n++)await c.delete(key(b)+'-'+n);
+}
+
+// Title and author from MP4 (M4A, M4B) or ID3 (MP3) tags
+const bytes=async(f,o,n)=>new Uint8Array(await f.slice(o,o+n).arrayBuffer());
+const u32=(d,o)=>d[o]*16777216+(d[o+1]<<16)+(d[o+2]<<8)+d[o+3];
+const str=(d,o,n)=>String.fromCharCode(...d.subarray(o,o+n));
+const text=(d,enc)=>new TextDecoder(enc).decode(d).replace(/\0/g,'').trim();
+async function tags(f){
+  const t={};
+  const h=await bytes(f,0,10);
+  if(str(h,0,3)==='ID3'&&h[3]>2){
+    const size=h[6]<<21|h[7]<<14|h[8]<<7|h[9], d=await bytes(f,10,Math.min(size,1<<20));
+    for(let o=0;o+10<d.length&&d[o];){
+      const id=str(d,o,4), n=h[3]===4?d[o+4]<<21|d[o+5]<<14|d[o+6]<<7|d[o+7]:u32(d,o+4);
+      const k={TIT2:'title',TALB:'album',TPE1:'author'}[id];
+      if(k){const v=d.subarray(o+10,o+10+n), e=v[0];t[k]=text(v.subarray(1),e===3?'utf-8':e===2||(e===1&&v[1]===254)?'utf-16be':e===1?'utf-16le':'windows-1252')}
+      o+=10+n;
+    }
+    return t;
+  }
+  async function walk(o,end){
+    while(o+8<=end){
+      const a=await bytes(f,o,16);let size=u32(a,0),head=8;const id=str(a,4,4);
+      if(size===1){size=u32(a,8)*4294967296+u32(a,12);head=16}
+      if(!size)size=end-o;
+      if(size<head)break;
+      const k={'©nam':'title','©alb':'album','©ART':'author'}[id];
+      if(['moov','udta','ilst','meta'].includes(id))await walk(o+head+(id==='meta'?4:0),o+size);
+      else if(k){const d=await bytes(f,o+head,Math.min(size-head,2000));t[k]=text(d.subarray(16,u32(d,0)),'utf-8')}
+      o+=size;
+    }
+  }
+  await walk(0,f.size);
+  return t;
+}
+async function describe(b,blob){
+  try{const t=await tags(blob), name=t.title||t.album;if(name)b.name=name;if(t.author)b.author=t.author}catch(e){}
+}
+
+// Lists the audio files inside a ZIP and unpacks them one at a time
+async function unzip(zip){
+  const at=Math.max(0,zip.size-65558), end=await bytes(zip,at,65558);
+  let i=end.length-22;
+  while(i>=0&&!(end[i]===80&&end[i+1]===75&&end[i+2]===5&&end[i+3]===6))i--;
+  if(i<0)throw new Error('not a ZIP file');
+  const v=new DataView(end.buffer,i), count=v.getUint16(10,true), size=v.getUint32(12,true), start=v.getUint32(16,true);
+  if(start===0xffffffff)throw new Error('ZIP64 is not supported');
+  const d=await bytes(zip,start,size), c=new DataView(d.buffer), found=[];
+  for(let o=0,n=0;n<count;n++){
+    const flags=c.getUint16(o+8,true), method=c.getUint16(o+10,true), packed=c.getUint32(o+20,true), len=c.getUint16(o+28,true), local=c.getUint32(o+42,true);
+    const path=text(d.subarray(o+46,o+46+len),'utf-8'), name=path.split('/').pop();
+    o+=46+len+c.getUint16(o+30,true)+c.getUint16(o+32,true);
+    if(!name||name[0]==='.'||path.startsWith('__MACOSX')||!TYPES[ext(name)])continue;
+    found.push({path,name,get:async()=>{
+      if(flags&1||(method!==0&&method!==8))throw new Error('encrypted or unsupported ZIP');
+      const h=new DataView((await bytes(zip,local,30)).buffer), from=local+30+h.getUint16(26,true)+h.getUint16(28,true);
+      let data=zip.slice(from,from+packed);
+      if(method===8)data=await new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+      return new File([data],name,{type:TYPES[ext(name)]});
+    }});
+  }
+  if(!found.length)throw new Error('no audio files inside');
+  return found.sort((x,y)=>x.path.localeCompare(y.path,undefined,{numeric:true}));
+}
+function render(){
+  $('list').textContent='';
+  if(!books.length)$('list').append(el('li','Add audio files from this device, or paste a link.'));
+  for(const b of books){
+    const li=el('li','',null,b===cur?'on':''), n=el('button',b.name,()=>load(b,true),'name');
+    n.append(el('small',(b.author?b.author+', ':'')+(b.yt?'YouTube, online only':b.temp&&!b.local?'Not saved yet':b.url?(b.local?'Link, saved offline':'Link, streaming'):'On this device')+(b.dur?', '+Math.min(100,Math.round(b.pos/b.dur*100))+'% played':'')));
+    li.append(n);
+    if(b.url&&!b.local)li.append(el('button','Save',()=>download(b)));
+    li.append(el('button','Delete',()=>remove(b)));
+    $('list').append(li);
+  }
+  $('marks').textContent='';
+  for(const m of cur?cur.marks:[]){
+    const li=el('li','');
+    li.append(el('button','Bookmark at '+fmt(m),()=>{if(ready)a.currentTime=m},'name'),el('button','Delete',()=>{cur.marks=cur.marks.filter(x=>x!==m);save();render()}));
+    $('marks').append(li);
+  }
+}
+
+const ytId=u=>{
+  const h=u.hostname.replace(/^(www|m|music)\./,'');
+  const id=h==='youtu.be'?u.pathname.slice(1):h==='youtube.com'?u.searchParams.get('v')||u.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/)?.[1]:'';
+  return /^[\w-]{11}$/.test(id||'')?id:null;
+};
+function showYT(b){
+  $('yt').textContent='';$('player').classList.toggle('yt',!!b);
+  if(!b)return;
+  if(!/^https?:$/.test(location.protocol)){
+    const l=el('a','Open on YouTube',null,'btn');l.href='https://youtu.be/'+b.yt;l.target='_blank';l.rel='noopener';
+    $('yt').append(el('p','YouTube can’t play inside a file opened from this device. Open the app from its https web address.'),l);
+    return;
+  }
+  const f=document.createElement('iframe');
+  f.title='YouTube player';f.allow='autoplay; encrypted-media; fullscreen';f.referrerPolicy='strict-origin-when-cross-origin';
+  f.src='https://www.youtube.com/embed/'+b.yt+'?playsinline=1&enablejsapi=1&start='+Math.floor(b.pos)+'&origin='+encodeURIComponent(location.origin);
+  f.onload=()=>f.contentWindow.postMessage(JSON.stringify({event:'listening',id:b.id}),'https://www.youtube.com');
+  $('yt').append(f);
+}
+// The YouTube player reports its position and title, so they can be remembered
+addEventListener('message',e=>{
+  const f=$('yt').firstChild;
+  if(!f?.contentWindow||e.source!==f.contentWindow||!cur?.yt)return;
+  let i;try{i=JSON.parse(e.data).info}catch(x){return}
+  if(!i)return;
+  if(i.duration)cur.dur=i.duration;
+  if(i.currentTime>0){cur.pos=i.currentTime;if(Date.now()-saved>5000){saved=Date.now();save()}}
+  const t=i.videoData?.title;
+  if(t&&t!==cur.name){cur.name=t;$('title').textContent=t;save();render()}
+});
+async function load(b,autoplay){
+  if(b.yt){
+    if(cur===b&&$('yt').firstChild)return;
+    persist();token++;a.pause();a.removeAttribute('src');a.load();ready=false;cur=b;
+    $('title').textContent=b.name;say(navigator.onLine?'':'YouTube needs a connection.');showYT(b);render();
+    try{localStorage.setItem('last',b.id)}catch(e){}
+    return;
+  }
+  showYT(null);
+  if(cur===b&&a.src){if(autoplay)play();return}
+  persist(); const t=++token;
+  a.pause(); ready=false; cur=b; $('title').textContent=b.name; say('Loading…'); render();
+  let src=b.url;
+  if(b.temp)src=URL.createObjectURL(b.temp);
+  else if(b.local){
+    try{
+      const blob=await read(b); if(t!==token)return;
+      src=URL.createObjectURL(blob);
+    }catch(e){if(t===token){a.removeAttribute('src');say('This file is no longer stored. Delete it and add it again.')}return}
+  }
+  if(blobUrl)URL.revokeObjectURL(blobUrl);
+  blobUrl=b.local||b.temp?src:null;
+  a.src=src; a.load();
+  try{localStorage.setItem('last',b.id)}catch(e){}
+  if(autoplay)play();
+}
+function play(){a.play().catch(e=>{if(e.name==='NotAllowedError')say('Tap Play to start.')})}
+function persist(){if(cur&&ready){cur.pos=a.currentTime;save()}}
+function skip(s){if(ready)a.currentTime=Math.min(a.duration||1e9,Math.max(0,a.currentTime+s))}
+function step(d){const b=books[books.indexOf(cur)+d];if(b)load(b,true)}
+
+async function addOne(f){
+  const b=newBook(f.name.replace(/\.[^.]+$/,''),{type:TYPES[ext(f.name)]||f.type});
+  await describe(b,f);
+  b.temp=f.slice(0,f.size,b.type);
+  books.push(b);render();
+  if(!cur)load(b,false);
+  say('Saving '+b.name+'…');
+  try{
+    await store(b,b.temp);
+    if(!books.includes(b))return drop(b);
+    b.local=true;save();render();say('Saved.');
+  }catch(e){say('Playable until you close the app. Saving failed: '+((e&&e.name)||'unknown error'))}
+}
+async function addFiles(list){
+  navigator.storage?.persist?.();
+  for(const f of [...list].sort((x,y)=>x.name.localeCompare(y.name,undefined,{numeric:true}))){
+    try{
+      if(ext(f.name)==='zip'){say('Opening '+f.name+'…');for(const z of await unzip(f))await addOne(await z.get())}
+      else await addOne(f);
+    }catch(e){say('Could not open '+f.name+': '+e.message)}
+  }
+}
+async function download(b){
+  say('Downloading '+b.name+'…');
+  try{
+    const r=await fetch(b.url); if(!r.ok)throw 0;
+    const blob=await r.blob();
+    b.type=TYPES[ext(new URL(b.url).pathname)]||blob.type;
+    await describe(b,blob);
+    await store(b,blob);
+    if(!books.includes(b))return drop(b);
+    b.local=true;save();render();say('Saved offline.');
+  }catch(e){say('Could not save. The server may block downloads, or storage is full.')}
+}
+async function remove(b){
+  if(!confirm('Delete “'+b.name+'” and its bookmarks?'))return;
+  books=books.filter(x=>x!==b);
+  if(b===cur){showYT(null);token++;cur=null;ready=false;a.pause();a.removeAttribute('src');a.load();$('title').textContent='Choose a book';tick();say('')}
+  save();render();
+  try{await drop(b)}catch(e){}
+}
+
+function tick(){
+  const d=ready&&isFinite(a.duration)?a.duration:0, t=ready?a.currentTime:0;
+  $('cur').textContent=fmt(t);$('left').textContent=d?'−'+fmt(d-t):'0:00';
+  if(!seeking)$('seek').value=d?t/d*1000:0;
+}
+let seeking=false;
+$('seek').oninput=e=>{seeking=true;$('cur').textContent=fmt(e.target.value/1000*(a.duration||0))};
+$('seek').onchange=e=>{seeking=false;if(ready&&isFinite(a.duration))a.currentTime=e.target.value/1000*a.duration};
+
+a.onloadedmetadata=()=>{
+  if(!cur)return;
+  cur.dur=isFinite(a.duration)?a.duration:0;
+  if(cur.pos&&(!cur.dur||cur.pos<cur.dur-3))a.currentTime=cur.pos;
+  a.playbackRate=+$('rate').value;ready=true;say('');save();render();tick();
+};
+a.ontimeupdate=()=>{
+  tick();
+  if(sleepAt&&Date.now()>=sleepAt){a.pause();sleepAt=0;$('sleep').value='0'}
+  if(Date.now()-saved>5000){saved=Date.now();persist()}
+};
+a.onplay=()=>{$('play').textContent='Pause';a.playbackRate=+$('rate').value};
+a.onpause=()=>{$('play').textContent='Play';persist()};
+a.onemptied=()=>$('play').textContent='Play';
+a.onended=()=>{
+  cur.pos=0;save();
+  if($('sleep').value==='end'){$('sleep').value='0';render()}else step(1);
+};
+a.onerror=()=>{if(a.getAttribute('src'))say('Cannot play this (error '+a.error?.code+').')};
+
+$('play').onclick=()=>{if(!cur)return say('Choose a book first.');a.paused?play():a.pause()};
+$('back').onclick=()=>skip(-15);$('fwd').onclick=()=>skip(15);
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+$('mark').onclick=()=>{if(!ready)return;cur.marks.push(Math.floor(a.currentTime));cur.marks.sort((x,y)=>x-y);save();render()};
+for(const r of [.75,1,1.25,1.5,1.75,2,2.5])$('rate').add(new Option(r+'×',r));
+try{$('rate').value=localStorage.getItem('rate')||1}catch(e){$('rate').value=1}
+$('rate').onchange=e=>{a.playbackRate=+e.target.value;try{localStorage.setItem('rate',e.target.value)}catch(x){}};
+$('sleep').onchange=e=>sleepAt=+e.target.value?Date.now()+e.target.value*60000:0;
+$('files').onchange=async e=>{await addFiles(e.target.files);e.target.value=''};
+$('link').onsubmit=e=>{
+  e.preventDefault();
+  const u=new URL($('url').value);
+  const vid=ytId(u);
+  if(vid){const b=newBook('YouTube video',{yt:vid});books.push(b);save();$('url').value='';load(b);return}
+  if(ext(u.pathname)==='zip'){
+    say('Downloading ZIP…');
+    fetch(u.href).then(r=>{if(!r.ok)throw 0;return r.blob()}).then(x=>addFiles([new File([x],'link.zip')])).catch(()=>say('Could not download. The server may block it. Save the ZIP to Files, then use Add files.'));
+    return;
+  }
+  if(u.protocol!=='https:')return say('Use an https link. iOS blocks insecure audio here.');
+  let name=u.pathname.split('/').pop()||u.hostname;
+  try{name=decodeURIComponent(name)}catch(x){}
+  const b=newBook(name,{url:u.href});books.push(b);save();$('url').value='';load(b,true);
+};
+addEventListener('pagehide',persist);
+document.addEventListener('visibilitychange',persist);
+if('mediaSession' in navigator){
+  const h={play,pause:()=>a.pause(),seekbackward:()=>skip(-15),seekforward:()=>skip(15),seekto:d=>{if(ready)a.currentTime=d.seekTime},previoustrack:()=>step(-1),nexttrack:()=>step(1)};
+  for(const k in h)try{navigator.mediaSession.setActionHandler(k,h[k])}catch(e){}
+  a.addEventListener('playing',()=>navigator.mediaSession.metadata=new MediaMetadata({title:cur.name,artist:cur.author||'Audiobooks'}));
+}
+
+// App icon and manifest, generated here so no extra files are needed
+const c=document.createElement('canvas');c.width=c.height=180;
+const g=c.getContext('2d');g.fillStyle='#1d6150';g.fillRect(0,0,180,180);g.fillStyle='#fff';
+// Open book: two pages that meet at the spine
+for(const d of [-1,1]){
+  g.save();g.translate(90+d*4,0);g.scale(d,1);
+  g.beginPath();g.moveTo(0,58);g.quadraticCurveTo(30,36,66,48);g.lineTo(66,128);g.quadraticCurveTo(30,116,0,138);g.closePath();g.fill();
+  g.restore();
+}
+const icon=c.toDataURL();
+const addLink=(rel,href)=>document.head.append(Object.assign(document.createElement('link'),{rel,href}));
+addLink('apple-touch-icon',icon);addLink('icon',icon);
+addLink('manifest','data:application/manifest+json,'+encodeURIComponent(JSON.stringify({name:'Audiobooks',display:'standalone',start_url:location.href.split('#')[0],icons:[{src:icon,sizes:'180x180',type:'image/png'}]})));
+
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>say('Offline mode needs HTTPS hosting.'));
+render();
+const last=books.find(b=>{try{return b.id===localStorage.getItem('last')}catch(e){}});
+if(last)load(last,false);
+</script>
+</body>
+</html>
