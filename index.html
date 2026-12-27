@@ -45,6 +45,11 @@ h2{min-height:0;font-size:19px;margin-bottom:8px}
 #marks:not(:empty){max-height:120px;overflow-y:auto;margin-top:8px}
 main{gap:16px;padding-top:12px}
 #prev,#next{flex:0 0 130px}
+li .name{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#list .del{flex:0 0 44px;padding:0;border-radius:50%;font-size:24px;color:#c0392b}
+.add{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.add form{margin:0}
+.add form:has(input:not([hidden])){flex:1 0 100%}
 </style>
 </head>
 <body>
@@ -69,8 +74,10 @@ main{gap:16px;padding-top:12px}
   <ul id="marks"></ul>
 </section>
 <section>
+  <div class="add">
   <label class="btn primary" style="display:inline-block">Add files<input id="files" type="file" multiple hidden></label>
-  <form id="link"><input id="url" type="url" placeholder="Audio, ZIP or YouTube link" required aria-label="Audio link"><button>Add link</button></form>
+  <form id="link"><input id="url" type="url" hidden placeholder="Audio, ZIP or YouTube link" required aria-label="Audio link"><button>Add link</button></form>
+  </div>
   <ul id="list"></ul>
 </section>
 </main>
@@ -175,15 +182,28 @@ async function unzip(zip){
   if(!found.length)throw new Error('no audio files inside');
   return found.sort((x,y)=>x.path.localeCompare(y.path,undefined,{numeric:true}));
 }
+let armed=null;
 function render(){
   $('list').textContent='';
   if(!books.length)$('list').append(el('li','Add audio files from this device, or paste a link.'));
   for(const b of books){
-    const li=el('li','',null,b===cur?'on':''), n=el('button',b.name,()=>load(b,true),'name');
+    const li=el('li','',null,b===cur?'on':''), n=el('button',b.name,null,'name'), del=el('button','−',()=>remove(b),'del');
+    del.hidden=armed!==b;del.setAttribute('aria-label','Delete '+b.name);
+    let timer, held=false;
+    const release=()=>clearTimeout(timer);
+    n.onpointerdown=()=>{held=false;release();timer=setTimeout(()=>{
+      held=true;armed=armed===b?null:b;
+      for(const x of $('list').querySelectorAll('.del'))x.hidden=true;
+      del.hidden=armed!==b;
+    },550)};
+    n.onpointerup=n.onpointerleave=n.onpointercancel=release;
+    n.oncontextmenu=e=>e.preventDefault();
+    n.onkeydown=e=>{if(e.key==='Delete')remove(b)};
+    n.onclick=()=>{if(held){held=false;return}armed=null;del.hidden=true;load(b,true)};
     n.append(el('small',(b.author?b.author+', ':'')+(b.yt?'YouTube, online only':b.temp&&!b.local?'Not saved yet':b.url?(b.local?'Link, saved offline':'Link, streaming'):'On this device')+(b.dur?', '+Math.min(100,Math.round(b.pos/b.dur*100))+'% played':'')));
     li.append(n);
     if(b.url&&!b.local)li.append(el('button','Save',()=>download(b)));
-    li.append(el('button','Delete',()=>remove(b)));
+    li.append(del);
     $('list').append(li);
   }
   $('marks').textContent='';
@@ -335,6 +355,11 @@ try{$('rate').value=localStorage.getItem('rate')||1}catch(e){$('rate').value=1}
 $('rate').onchange=e=>{a.playbackRate=+e.target.value;try{localStorage.setItem('rate',e.target.value)}catch(x){}};
 $('sleep').onchange=e=>sleepAt=+e.target.value?Date.now()+e.target.value*60000:0;
 $('files').onchange=async e=>{await addFiles(e.target.files);e.target.value=''};
+$('link').querySelector('button').onclick=e=>{
+  const i=$('url');
+  if(i.hidden){e.preventDefault();i.hidden=false;i.focus()}
+  else if(!i.value){e.preventDefault();i.hidden=true}
+};
 $('link').onsubmit=e=>{
   e.preventDefault();
   const u=new URL($('url').value);
@@ -346,6 +371,7 @@ $('link').onsubmit=e=>{
     return;
   }
   if(u.protocol!=='https:')return say('Use an https link. iOS blocks insecure audio here.');
+  $('url').hidden=true;
   let name=u.pathname.split('/').pop()||u.hostname;
   try{name=decodeURIComponent(name)}catch(x){}
   const b=newBook(name,{url:u.href});books.push(b);save();$('url').value='';load(b,true);
